@@ -1,0 +1,102 @@
+name: Bootstrap Android Releases
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/bootstrap-releases.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bootstrap-android-releases
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    if: github.repository == 'Xiaowu7z/RR-Edge-Atlas-Android'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout complete Android history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+
+      - name: Create Android version tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          V271_COMMIT="$(git log --reverse --format='%H %s' | sed -n '/ release: RR Edge Atlas 1.0 multi-platform edition$/ { s/ .*//; p; q; }')"
+          V280_COMMIT="$(git log --reverse --format='%H %s' | sed -n '/ release: RR Edge Atlas 1.1 and Android 2.8.0$/ { s/ .*//; p; q; }')"
+          test -n "$V271_COMMIT"
+          test -n "$V280_COMMIT"
+
+          for SPEC in "v2.7.1:$V271_COMMIT" "v2.8.0:$V280_COMMIT"; do
+            TAG="${SPEC%%:*}"
+            COMMIT="${SPEC#*:}"
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+              test "$(git rev-list -n 1 "$TAG")" = "$COMMIT"
+            else
+              git tag "$TAG" "$COMMIT"
+            fi
+          done
+
+          git push origin refs/tags/v2.7.1 refs/tags/v2.8.0
+
+      - name: Re-publish verified historical APKs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p migration-assets
+
+          publish() {
+            local tag="$1"
+            local old_url="$2"
+            local expected_sha="$3"
+            local asset_name="$4"
+            local title="$5"
+            local notes="$6"
+
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "$tag 已存在，保持原 Release 不变。"
+              return
+            fi
+
+            curl --fail --location --retry 3 --output "migration-assets/$asset_name" "$old_url"
+            printf '%s  %s\n' "$expected_sha" "migration-assets/$asset_name" | sha256sum --check --strict
+            (cd migration-assets && sha256sum "$asset_name" > "$asset_name.sha256")
+            gh release create "$tag" \
+              "migration-assets/$asset_name" \
+              "migration-assets/$asset_name.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "$title" \
+              --notes "$notes"
+          }
+
+          publish \
+            "v2.7.1" \
+            "https://github.com/Xiaowu7z/RR-Edge-Atlas/releases/download/v1.0/CF-Optimizer-2.7.1.apk" \
+            "d2e26ab5a56e0888ad21c6ae2e900a7446f7e7e548c2084a52babcb772409937" \
+            "RR-Edge-Atlas-Android-2.7.1.apk" \
+            "RR Edge Atlas Android 2.7.1" \
+            "历史归档版本。2.7.1 使用旧签名；升级到 2.8.0 前必须先卸载旧版。"
+
+          publish \
+            "v2.8.0" \
+            "https://github.com/Xiaowu7z/RR-Edge-Atlas/releases/download/v1.1/CF-Optimizer-2.8.0.apk" \
+            "3758d8938ba573221caa83a2bd6f148eb43e88ca7f28cd8e74525242172764e7" \
+            "RR-Edge-Atlas-Android-2.8.0.apk" \
+            "RR Edge Atlas Android 2.8.0" \
+            "Android 独立仓库首个正式签名版本。包名 com.cfoptimizer，versionCode 22；从本版起后续正式版可直接覆盖升级。"
+
+          gh release edit v2.8.0 --repo "$GITHUB_REPOSITORY" --latest

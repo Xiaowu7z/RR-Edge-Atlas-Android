@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "CFOptimizer"
 include(":app")
+include(":logic-tests")
