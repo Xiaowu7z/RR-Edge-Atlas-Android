@@ -1,0 +1,90 @@
+name: Build RR StatusBar NetSpeed Fix
+
+on:
+  push:
+    branches:
+      - build/rr-statusbar-netspeed-fix-v0.1.0-test1
+    paths:
+      - ci/rr-netspeed-project.tar.gz.b64
+      - .github/workflows/build-rr-netspeed.yml
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout build branch
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Install Android 36 build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Restore and verify source bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rr
+          base64 --decode ci/rr-netspeed-project.tar.gz.b64 > /tmp/rr/project.tar.gz
+          echo "9e5c17bddc806762f67e60f0a31d664a90e02538ce841daca07789cd34b8dec7  /tmp/rr/project.tar.gz" | sha256sum --check
+          tar -xzf /tmp/rr/project.tar.gz -C /tmp/rr
+          test -f /tmp/rr/RR-StatusBar-NetSpeed-Fix/app/src/main/java/com/rr/netspeedfix/XposedEntry.java
+          test "$(cat /tmp/rr/RR-StatusBar-NetSpeed-Fix/app/src/main/assets/xposed_init)" = "com.rr.netspeedfix.XposedEntry"
+
+      - name: Build signed test APK
+        working-directory: /tmp/rr/RR-StatusBar-NetSpeed-Fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace :app:assembleRelease
+
+      - name: Package and verify outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          APK=/tmp/rr/RR-StatusBar-NetSpeed-Fix/app/build/outputs/apk/release/app-release.apk
+          OUT_APK=out/RR-StatusBar-NetSpeed-Fix-v0.1.0-test1.apk
+          test -s "$APK"
+          cp "$APK" "$OUT_APK"
+          (cd /tmp/rr && zip -qr "$GITHUB_WORKSPACE/out/RR-StatusBar-NetSpeed-Fix-v0.1.0-test1-source.zip" RR-StatusBar-NetSpeed-Fix)
+          sha256sum out/*.apk out/*.zip > out/SHA256SUMS.txt
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$OUT_APK" | tee out/APK_VERIFY.txt
+          unzip -l "$OUT_APK" | tee out/APK_CONTENTS.txt
+          unzip -p "$OUT_APK" assets/xposed_init | tee out/XPOSED_INIT.txt
+          printf '\n' >> out/XPOSED_INIT.txt
+          test "$(unzip -p "$OUT_APK" assets/xposed_init)" = "com.rr.netspeedfix.XposedEntry"
+          unzip -p "$OUT_APK" classes.dex | strings | grep -F "com/android/systemui/statusbar/policy/networkspeed/NetworkSpeedView" > out/TARGET_CLASS_CHECK.txt
+          unzip -p "$OUT_APK" classes.dex | strings | grep -F "OnePlus/CPH2745IN/OP611FL1:16/" > out/FINGERPRINT_CHECK.txt
+          if unzip -p "$OUT_APK" classes.dex | strings | grep -q '^Lde/robv/android/xposed/XposedBridge;$'; then
+            echo "ERROR: compileOnly Xposed stubs were packaged" >&2
+            exit 1
+          fi
+
+      - name: Upload test package
+        uses: actions/upload-artifact@v4
+        with:
+          name: rr-statusbar-netspeed-fix-test1
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
